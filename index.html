@@ -200,7 +200,7 @@ function invTotals(inv){let base=0,vat=0;const byRate={};
   base=r2(base);vat=r2(vat);const irpf=r2(base*(inv.irpf||0)/100);
   return{base,vat,irpf,total:r2(base+vat-irpf),byRate};}
 function addEntry(S,date,concept,lines,src){
-  const e={id:S.seq++,date,concept,src:src||"",lines:lines.map(l=>({acc:l.acc,d:r2(l.d||0),c:r2(l.c||0),contact:l.contact||null})).filter(l=>l.d||l.c)};
+  const e={id:S.seq++,date,concept,src:src||"",lines:lines.map(l=>{let d=r2(l.d||0),c=r2(l.c||0);if(d<0){c=r2(c-d);d=0;}if(c<0){d=r2(d-c);c=0;}return{acc:l.acc,d,c,contact:l.contact||null};}).filter(l=>l.d||l.c)};
   S.entries.push(e);return e;}
 function dropEntries(S,src){S.entries=S.entries.filter(e=>e.src!==src);}
 function postInvoice(S,inv){const t=invTotals(inv);dropEntries(S,"inv:"+inv.id);
@@ -326,13 +326,24 @@ function importInvoices(S,text){let n=0,skip=0;const iso=x=>{const m=/^(\d{2})[\
     if((kind!=="emitida"&&kind!=="recibida")||!f[1]||!/^\d{4}-\d{2}-\d{2}$/.test(date)||isNaN(base)||(S.closings&&S.closings[+date.slice(0,4)]==="def")||S.invoices.some(i=>i.kind===kind&&i.number===f[1]&&i.date===date)){skip++;continue;}
     const type=kind==="emitida"?"cliente":"proveedor",name=f[4]||"(sin nombre)",nif=f[5]||"";
     let c=S.contacts.find(x=>x.type===type&&((nif&&x.nif===nif)||x.name.toLowerCase()===name.toLowerCase()));if(!c){c={id:S.seq++,type,name,nif,address:"",email:""};S.contacts.push(c);}
-    const due=iso(f[3]),inv={id:S.seq++,kind,number:f[1],date,due:/^\d{4}-\d{2}-\d{2}$/.test(due)?due:addDays(date,30),contactId:c.id,account:x6(kind==="emitida"?"705":"629"),irpf:base?r2(irpf/base*100):0,
+    const due=iso(f[3]),inv={id:S.seq++,kind,orig:kind==="emitida"?"otro":undefined,number:f[1],date,due:/^\d{4}-\d{2}-\d{2}$/.test(due)?due:addDays(date,30),contactId:c.id,account:x6(kind==="emitida"?"705":"629"),irpf:base?r2(irpf/base*100):0,
       lines:[{desc:"Importada de CSV",qty:1,price:base,vat:base?r2(iva/base*100):0}],paid:null,bank:null,center:""};
     S.invoices.push(inv);postInvoice(S,inv);n++;}return{n,skip};}
 function reconcile(S,acc,rows){const un=[];let n=0;for(const r of rows){let hit=null;
     for(const e of S.entries){if(Math.abs((new Date(e.date)-new Date(r.date))/864e5)>5)continue;for(const l of e.lines)if(l.acc===acc&&!l.ok&&r2(l.d-l.c)===r.amt){hit=l;break;}if(hit)break;}
     if(hit){hit.ok=true;n++;}else un.push(r);}return{n,un};}
-function nextNumber(S,y){let mx=0;for(const i of S.invoices)if(i.kind==="emitida"){const m=/^(\d{4})-(\d+)$/.exec(i.number);if(m&&+m[1]===y)mx=Math.max(mx,+m[2]);}return y+"-"+pad(mx+1,4);}
+const VF_DATE="2028-10-06";
+function isOwnEmit(i){return i.kind==="emitida"&&(!i.orig||i.orig==="cuaderna");}
+function nextRect(S,y){let mx=0;for(const i of S.invoices)if(isOwnEmit(i)){const m=/^R(\d{4})-(\d+)$/.exec(i.number);if(m&&+m[1]===y)mx=Math.max(mx,+m[2]);}return"R"+y+"-"+pad(mx+1,4);}
+function serieOf(n){const m=/^(.*?)(\d+)$/.exec(n||"");return m?{pre:m[1],n:+m[2]}:null;}
+function lastOfSeries(S,inv){const a=serieOf(inv.number);if(!a)return true;return!S.invoices.some(i=>i.id!==inv.id&&isOwnEmit(i)&&(()=>{const b=serieOf(i.number);return b&&b.pre===a.pre&&b.n>a.n;})());}
+function invoiceIssues(S,inv,c){const out=[],me=S.company||{};
+  if(!me.name)out.push("el nombre o razón social de tu empresa (Ajustes)");if(nifCheck(me.nif)!=="ok")out.push("un NIF válido de tu empresa (Ajustes)");if(!String(me.address||"").trim())out.push("la dirección de tu empresa (Ajustes)");
+  if(!c||nifCheck(c.nif)==="empty"||(nifCheck(c.nif)==="bad"&&!c.foreign))out.push("un NIF válido del cliente (su ficha)");if(!c||!String(c.address||"").trim())out.push("la dirección del cliente (su ficha)");
+  if(inv.lines.some(l=>!String(l.desc||"").trim()))out.push("el concepto de cada línea");
+  if(inv.lines.some(l=>+l.vat===0)&&!String(inv.exempt||"").trim())out.push("la mención de exención o inversión del sujeto pasivo, porque hay líneas al 0 %");
+  if(inv.rect&&!String(inv.rect.reason||"").trim())out.push("el motivo de la rectificación");return out;}
+function nextNumber(S,y){let mx=0;for(const i of S.invoices)if(isOwnEmit(i)){const m=/^(\d{4})-(\d+)$/.exec(i.number);if(m&&+m[1]===y)mx=Math.max(mx,+m[2]);}return y+"-"+pad(mx+1,4);}
 function addBank(S,name){let n=1;while(S.accounts.some(a=>a.code==="572"+pad(n,DIG-3)))n++;const acc=addAcc(S,"572"+pad(n,DIG-3),"Banco: "+name),b={id:S.seq++,name,acc};S.banks.push(b);return b;}
 function sample(y,todayIso){const S=blank(y);S.sample=true;S.company={name:"Estudio Ejemplo (datos de muestra)",nif:"00000000T",address:"Calle de Ejemplo 1, 28000 Madrid",type:"autonomo"};
   const C=(type,name,nif,city,province)=>{const c={id:S.seq++,type,name,nif,address:"Calle de Ejemplo, 1",cp:"28001",city:city||"Madrid",province:province||"Madrid",country:"España",phone:"",email:""};S.contacts.push(c);contactAcc(S,c.id);return c;};
@@ -420,7 +431,8 @@ function render(){const v=view();
     +(!S.sample&&S.entries.length&&days>=7?`<div class="banner"><span>Hace ${days} días que no exportas una copia de seguridad.</span><button data-act="export-all">Exportar ahora</button></div>`:"");
   const cy=[...new Set(S.entries.map(e=>+e.date.slice(0,4)))].sort(),pend=cy.filter(y=>closeState(S,y).status==="abierto"&&S.entries.some(e=>e.src.slice(0,4)!=="ape:"&&+e.date.slice(0,4)>y)),stl=cy.filter(y=>closeState(S,y).stale);
   const cbn=v==="cierre"?"":(pend.length?`<div class="banner"><span>El ejercicio ${pend[0]} no tiene cierre ni apertura, y ya hay movimientos de ${pend[0]+1}. Ciérralo para empezar ${pend[0]+1} con los saldos pendientes.</span><a class="btn" href="#cierre" style="text-decoration:none">Cierre y apertura</a></div>`:"")+(stl.length?`<div class="banner"><span>El cierre de ${stl.join(", ")} está desactualizado: hay cambios posteriores en ese año. Actualiza el cierre y la apertura.</span><a class="btn" href="#cierre" style="text-decoration:none">Cierre y apertura</a></div>`:"");
-  const banner=warn+cbn+(S.sample?`<div class="banner"><span>Estás viendo datos de ejemplo. Bórralos para empezar con tu contabilidad real.</span><button data-act="wipe">Empezar en blanco</button></div>`:"");
+  const vfb=(v==="ventas"||v==="panel")&&TODAY>=addDays(VF_DATE,-180)?`<div class="banner"><span>${TODAY<VF_DATE?"A partir del "+fd(VF_DATE)+" las facturas tienen que emitirse con un programa adaptado a VERI*FACTU. Cuaderna no lo es: desde esa fecha emítelas con la aplicación gratuita de Hacienda y regístralas aquí para contabilizarlas.":"Desde el "+fd(VF_DATE)+" las facturas se emiten con un programa adaptado a VERI*FACTU, como la aplicación gratuita de Hacienda. En Cuaderna regístralas eligiendo «Emitida con: Aplicación de Hacienda»."}</span></div>`:"";
+  const banner=warn+cbn+vfb+(S.sample?`<div class="banner"><span>Estás viendo datos de ejemplo. Bórralos para empezar con tu contabilidad real.</span><button data-act="wipe">Empezar en blanco</button></div>`:"");
   const keep=$("#ed");$("#main").innerHTML=banner+({panel:vPanel,ventas:()=>vInvoices("emitida"),compras:()=>vInvoices("recibida"),contactos:vContacts,docsv:()=>vDocs("venta"),docsc:()=>vDocs("compra"),articulos:vArticulos,contratos:vContratos,crm:vCRM,proyectos:vProyectos,personal:vPersonal,cartera:vCartera,activos:vActivos,presupuesto:vPresupuesto,cierre:vCierre,asientos:vAsientos,diario:vDiario,informes:vInformes,bancos:vBancos,impuestos:vImpuestos,ajustes:vAjustes}[v])();
   const nw=$("#ed");if(keep&&nw&&keep.dataset.key===nw.dataset.key)nw.replaceWith(keep);
   if(v==="asientos")edInit();
@@ -463,8 +475,8 @@ function chart(ms){const W=640,H=240,L=46,B=24,T=10,max=Math.max(1,...ms.map(x=>
 function vInvoices(kind){const em=kind==="emitida",q=ui.filter.toLowerCase();
   const list=S.invoices.filter(i=>i.kind===kind&&inYear(i)&&(!q||(i.number+" "+contact(i.contactId).name).toLowerCase().includes(q))).sort((a,b)=>a.date<b.date?1:a.date>b.date?-1:b.id-a.id);
   let tb=0,tv=0,tt=0;const rows=list.map(i=>{const t=invTotals(i);tb=r2(tb+t.base);tv=r2(tv+t.vat);tt=r2(tt+t.total);
-    return`<tr><td><button class="link" data-act="inv-view" data-id="${i.id}">${esc(i.number)}</button></td><td>${fd(i.date)}</td><td>${esc(contact(i.contactId).name)}</td><td class="n">${eur(t.base)}</td><td class="n">${eur(t.vat)}</td><td class="n">${t.irpf?"−"+eur(t.irpf):""}</td><td class="n"><b>${eur(t.total)}</b></td><td>${status(i)}</td>
-    <td class="n">${i.paid?`<button class="link" data-act="inv-unpay" data-id="${i.id}">Anular ${em?"cobro":"pago"}</button>`:`<button class="link" data-act="inv-pay" data-id="${i.id}">${em?"Cobrar":"Pagar"}</button><button class="link" data-act="inv-edit" data-id="${i.id}">Editar</button>`}<button class="link" data-act="inv-del" data-id="${i.id}">Borrar</button></td></tr>`;}).join("");
+    return`<tr><td><button class="link" data-act="inv-view" data-id="${i.id}">${esc(i.number)}</button>${i.rect?` <span class="pill warn">Rectificativa</span>`:""}${em&&i.orig==="aeat"?` <span class="pill neu">Hacienda</span>`:em&&i.orig==="otro"?` <span class="pill neu">Otro programa</span>`:""}</td><td>${fd(i.date)}</td><td>${esc(contact(i.contactId).name)}</td><td class="n">${eur(t.base)}</td><td class="n">${eur(t.vat)}</td><td class="n">${t.irpf?eur(-t.irpf):""}</td><td class="n"><b>${eur(t.total)}</b></td><td>${status(i)}</td>
+    <td class="n">${i.paid?`<button class="link" data-act="inv-unpay" data-id="${i.id}">Anular ${em?"cobro":"pago"}</button>`:`<button class="link" data-act="inv-pay" data-id="${i.id}">${em?"Cobrar":"Pagar"}</button><button class="link" data-act="inv-edit" data-id="${i.id}">Editar</button>`}${em&&isOwnEmit(i)?`<button class="link" data-act="inv-rect" data-id="${i.id}">Rectificar</button>`:""}<button class="link" data-act="inv-del" data-id="${i.id}">Borrar</button></td></tr>`;}).join("");
   return`<div class="head"><h1>${em?"Facturas emitidas":"Facturas recibidas"}</h1><div class="row"><input id="flt" type="search" placeholder="Buscar número o nombre" value="${esc(ui.filter)}" style="width:220px" aria-label="Buscar"><button class="pri" data-act="inv-new" data-kind="${kind}">${em?"Nueva factura":"Registrar factura recibida"}</button></div></div>
   <div class="card"><div class="tw"><table><tr><th>Número</th><th>Fecha</th><th>${em?"Cliente":"Proveedor"}</th><th class="n">Base</th><th class="n">IVA</th><th class="n">IRPF</th><th class="n">Total</th><th>Estado</th><th></th></tr>
   ${rows||`<tr><td colspan="9" class="muted">No hay facturas en ${S.year}.</td></tr>`}
@@ -474,11 +486,15 @@ function bankOpts(sel){if(!sel){const f=S.accounts.find(a=>a.code.slice(0,3)==="
 function lineRow(l){return`<tr data-item="${l.itemId||""}"><td><input class="l-desc" value="${esc(l.desc)}" aria-label="Concepto"></td><td style="width:90px"><input class="l-qty" type="number" step="any" value="${l.qty}" aria-label="Cantidad"></td><td style="width:120px"><input class="l-price" type="number" step="any" value="${l.price}" aria-label="Precio"></td><td style="width:90px"><select class="l-vat" aria-label="IVA">${[21,10,4,0].map(v=>`<option ${v===l.vat?"selected":""}>${v}</option>`).join("")}</select></td><td style="width:40px"><button type="button" class="link" data-act="line-del" aria-label="Quitar línea">✕</button></td></tr>`;}
 function invFormHtml(kind,inv,inline){const em=kind==="emitida",type=em?"cliente":"proveedor",c=S.contacts.find(x=>x.id===inv.contactId);
   return`<form class="${inline?"":"dlg"}" data-form="invoice" style="display:flex;flex-direction:column;gap:14px">${inline?"":`<h2>${inv.id?"Editar":"Nueva"} factura ${kind}</h2>`}<input type="hidden" id="f-id" value="${inv.id}"><input type="hidden" id="f-kind" value="${kind}">
-  <div class="form"><label>${em?"Cliente":"Proveedor"}${pk(type,"f-contact","",inv.contactId||0,c?c.name:"","Escribe el nombre, el NIF o la cuenta")}</label><label>Número de factura<input id="f-number" required value="${esc(inv.number)}"></label><label>Fecha<input id="f-date" type="date" required value="${inv.date}"></label><label>Vencimiento<input id="f-due" type="date" value="${inv.due||""}"></label>
-  <label>Nombre (si es nuevo)<input id="f-newname"></label><label>NIF (si es nuevo)<input id="f-newnif"></label>
+  <div class="form">${em?`<label>Emitida con<select id="f-orig">${[["cuaderna","Cuaderna"],["aeat","Aplicación de Hacienda (VERI*FACTU)"],["otro","Otro programa de facturación"]].map(o=>`<option value="${o[0]}" ${(inv.orig||(inv.id?"cuaderna":WD()>=VF_DATE?"aeat":"cuaderna"))===o[0]?"selected":""}>${o[1]}</option>`).join("")}</select></label>`:""}<label>${em?"Cliente":"Proveedor"}${pk(type,"f-contact","",inv.contactId||0,c?c.name:"","Escribe el nombre, el NIF o la cuenta")}</label><label>Número de factura<input id="f-number" required value="${esc(inv.number)}"></label><label>Fecha<input id="f-date" type="date" required value="${inv.date}"></label><label>Vencimiento<input id="f-due" type="date" value="${inv.due||""}"></label>
+  <label>Nombre (si es nuevo)<input id="f-newname"></label><label>NIF (si es nuevo)<input id="f-newnif"></label>${em?`<label>Dirección (si es nuevo)<input id="f-newaddr"></label>`:""}
+  ${em?`<label>Referencia en ese programa<input id="f-ref" value="${esc(inv.ref||"")}" placeholder="Solo si se emitió fuera"></label><label>Fecha de la operación (si es distinta)<input id="f-opdate" type="date" value="${inv.opdate||""}"></label>
+  <label>Mención por IVA al 0 %<input id="f-exempt" list="exempts" value="${esc(inv.exempt||"")}"><datalist id="exempts"><option value="Operación exenta de IVA, artículo 20 de la Ley 37/1992"><option value="Inversión del sujeto pasivo"><option value="Operación no sujeta a IVA"><option value="Entrega intracomunitaria exenta, artículo 25 de la Ley 37/1992"><option value="Exportación exenta, artículo 21 de la Ley 37/1992"></datalist></label>`:""}
   <label>Cuenta de ${em?"ingreso":"gasto o inmovilizado"}${pk(em?"acc:7":"acc:6,2","f-account","",inv.account,accLabel(inv.account),"Escribe código o nombre")}</label>
   <label>Retención IRPF %<input id="f-irpf" type="number" step="any" min="0" value="${inv.irpf||0}"></label>
   <label>Centro de coste o proyecto<input id="f-center" list="centers" value="${esc(inv.center||"")}"><datalist id="centers">${[...new Set(S.invoices.map(i=>i.center).filter(Boolean))].map(c=>`<option value="${esc(c)}">`).join("")}</datalist></label></div>
+  ${inv.rect?`<input type="hidden" id="f-rect" value="${esc(JSON.stringify({id:inv.rect.id,number:inv.rect.number,date:inv.rect.date}))}"><div class="note" style="max-width:none">Factura rectificativa de la factura <b>${esc(inv.rect.number)}</b> del ${fd(inv.rect.date)}. Las líneas vienen en negativo para anular la original; añade las líneas correctas si hace falta.</div><label>Motivo de la rectificación *<input id="f-rreason" value="${esc(inv.rect.reason||"")}" placeholder="Por ejemplo: error en el precio, devolución, descuento"></label>`:""}
+  ${em&&inv.id&&isOwnEmit(inv)&&!inv.rect?`<p class="small muted" style="margin:0">Si ya entregaste esta factura al cliente, no la modifiques: haz una factura rectificativa desde la lista de facturas emitidas.</p>`:""}
   <div class="tw"><table><thead><tr><th>Concepto</th><th>Cant.</th><th>Precio (base)</th><th>IVA %</th><th></th></tr></thead><tbody id="f-lines">${inv.lines.map(lineRow).join("")}</tbody></table></div>
   <div class="row" style="justify-content:space-between"><div class="row"><button type="button" data-act="line-add">Añadir línea</button>${itemPick(em)}</div><div id="f-tot" class="small"></div></div>
   <div id="f-prev"></div>
@@ -487,7 +503,7 @@ function newInv(kind){const em=kind==="emitida";return{id:0,kind,number:em?nextN
 function invForm(kind,inv){modal(invFormHtml(kind,inv||newInv(kind),false));updTot();}
 function readLines(){return $$("#f-lines tr").map(tr=>({desc:$(".l-desc",tr).value.trim(),qty:+$(".l-qty",tr).value||0,price:+$(".l-price",tr).value||0,vat:+$(".l-vat",tr).value,itemId:+tr.dataset.item||0})).filter(l=>l.desc||l.qty*l.price);}
 function updTot(){if(!$("#f-tot"))return;const t=invTotals({lines:readLines(),irpf:+($("#f-irpf")||{}).value||0});
-  $("#f-tot").innerHTML=`Base <b>${eur(t.base)}</b> · IVA <b>${eur(t.vat)}</b>${t.irpf?` · IRPF <b>−${eur(t.irpf)}</b>`:""} · Total <b>${eur(t.total)}</b>`;
+  $("#f-tot").innerHTML=`Base <b>${eur(t.base)}</b> · IVA <b>${eur(t.vat)}</b>${t.irpf?` · IRPF <b>${eur(-t.irpf)}</b>`:""} · Total <b>${eur(t.total)}</b>`;
   const pv=$("#f-prev");if(!pv||!$("#f-kind"))return;const em=$("#f-kind").value==="emitida",cid=+$("#f-contact").value,c=S.contacts.find(x=>x.id===cid),
     ca=c?(c.acc||"(cuenta nueva)"):($("#f-newname").value.trim()?(em?"430":"400")+"… nueva":"—"),cn=c?c.name:$("#f-newname").value.trim(),acc=$("#f-account").value,
     rates=Object.keys(t.byRate).filter(k=>t.byRate[k].vat).sort((a,b)=>a-b),va=r=>(em?"477":"472")+pad(r,S.digits-3),L=[];
@@ -496,28 +512,37 @@ function updTot(){if(!$("#f-tot"))return;const t=invTotals({lines:readLines(),ir
   pv.innerHTML=t.base?`<div class="small muted" style="margin-bottom:4px">Asiento que se generará</div><div class="tw"><table class="small"><tr><th>Cuenta</th><th>Nombre</th><th class="n">Debe</th><th class="n">Haber</th></tr>${L.map(l=>`<tr><td>${esc(l[0]||"—")}</td><td>${esc(l[1]||"")}</td><td class="n">${l[2]?eur(l[2]):""}</td><td class="n">${l[3]?eur(l[3]):""}</td></tr>`).join("")}</table></div>`:"";}
 function saveInvoice(){const kind=$("#f-kind").value,id=+$("#f-id").value,lines=readLines();let cid=+$("#f-contact").value;
   if(!lines.length)return fail("Añade al menos una línea con importe.");
+  const orig=kind==="emitida"&&$("#f-orig")?$("#f-orig").value:undefined,own=kind==="emitida"&&orig==="cuaderna",num=$("#f-number").value.trim(),fdate=$("#f-date").value;
+  const rect=$("#f-rect")?Object.assign(JSON.parse($("#f-rect").value),{reason:$("#f-rreason").value.trim()}):null;
+  if(kind==="emitida"&&S.invoices.some(i=>i.id!==id&&i.kind==="emitida"&&i.number===num))return fail("Ya hay una factura emitida con el número "+num+".");
+  if(own&&fdate>=VF_DATE)return fail("Desde el "+fd(VF_DATE)+" las facturas deben emitirse con un programa adaptado a VERI*FACTU. Emítela en la aplicación gratuita de Hacienda y regístrala aquí eligiendo «Emitida con: Aplicación de Hacienda».");
+  if(own){const nc=cid?S.contacts.find(x=>x.id===cid):{nif:$("#f-newnif").value,address:($("#f-newaddr")||{}).value||""},iss=invoiceIssues(S,{lines,exempt:$("#f-exempt").value,rect},nc);
+    if(iss.length)return fail("Para emitir la factura con todos los datos legales falta: "+iss.join("; ")+".");}
   const acc=$("#f-account").value;if(!acc||!S.accounts.some(a=>a.code===acc))return fail("Elige la cuenta de "+(kind==="emitida"?"ingreso":"gasto")+" en la lista.");
   if(!cid){const name=$("#f-newname").value.trim(),nif=$("#f-newnif").value.trim();if(!name)return fail("Elige un "+(kind==="emitida"?"cliente":"proveedor")+" o escribe el nombre y el NIF del nuevo.");
     const e=nifErr(nif,false);if(e)return fail(e.replace("marca «NIF de otro país»","dalo de alta en Clientes y proveedores marcando «NIF de otro país»"));
-    const c={id:S.seq++,type:kind==="emitida"?"cliente":"proveedor",name,nif:nifNorm(nif),address:"",cp:"",city:"",province:"",country:"España",phone:"",email:""};S.contacts.push(c);cid=c.id;}
+    const c={id:S.seq++,type:kind==="emitida"?"cliente":"proveedor",name,nif:nifNorm(nif),address:(($("#f-newaddr")||{}).value||"").trim(),cp:"",city:"",province:"",country:"España",phone:"",email:""};S.contacts.push(c);cid=c.id;}
   let inv=S.invoices.find(i=>i.id===id);const oldPay=inv&&inv.paid?S.entries.find(e=>e.src==="pay:"+inv.id):null,oldTot=inv?invTotals(inv).total:0;
   if(!inv){inv={id:S.seq++,kind,paid:null,bank:null};S.invoices.push(inv);}
-  Object.assign(inv,{number:$("#f-number").value.trim(),date:$("#f-date").value,due:$("#f-due").value,contactId:cid,account:acc,irpf:+$("#f-irpf").value||0,center:$("#f-center").value.trim(),lines});
+  Object.assign(inv,{number:num,date:fdate,due:$("#f-due").value,contactId:cid,account:acc,irpf:+$("#f-irpf").value||0,center:$("#f-center").value.trim(),lines});
+  if(kind==="emitida"){inv.orig=orig;inv.ref=$("#f-ref").value.trim();inv.opdate=$("#f-opdate").value;inv.exempt=$("#f-exempt").value.trim();if(rect)inv.rect=rect;}
   postInvoice(S,inv);if(inv.paid){payInvoice(S,inv,inv.paid,inv.bank);if(oldPay&&invTotals(inv).total===oldTot){const np=S.entries[S.entries.length-1];np.lines.forEach((l,k)=>{if(oldPay.lines[k])l.ok=oldPay.lines[k].ok;});}}
   if(ui.ed&&$("#ed")){ui.flash=(id?"Factura "+inv.number+" corregida.":"Factura "+inv.number+" guardada y contabilizada.");ui.ed=null;}done();}
 
-function invView(id){const i=S.invoices.find(x=>x.id===id);if(!i)return;const t=invTotals(i),c=contact(i.contactId),me=S.company,em=i.kind==="emitida";
-  const from=em?me:c,to=em?c:me;
-  modal(`<div class="dlg"><div class="inv"><div class="top"><div><h3>Factura ${esc(i.number)}</h3><div>Fecha: ${fd(i.date)}</div>${i.due?`<div>Vencimiento: ${fd(i.due)}</div>`:""}</div>
-  <div><b>${esc(from.name)}</b><br>${esc(from.nif||"")}<br>${esc(from.address||"")}${from.cp||from.city?`<br>${esc([from.cp,from.city,from.province].filter(Boolean).join(" "))}`:""}</div></div>
-  <p><b>Facturar a:</b> ${esc(to.name)} ${to.nif?"· "+esc(to.nif):""}<br>${esc(to.address||"")}${to.cp||to.city?`<br>${esc([to.cp,to.city,to.province].filter(Boolean).join(" "))}`:""}</p>
+function invView(id){const i=S.invoices.find(x=>x.id===id);if(!i)return;const t=invTotals(i),c=contact(i.contactId),me=S.company,em=i.kind==="emitida",ext=em&&!isOwnEmit(i);
+  const from=em?me:c,to=em?c:me,addr=x=>`${esc(x.address||"")}${x.cp||x.city?`<br>${esc([x.cp,x.city,x.province].filter(Boolean).join(" "))}`:""}${x.country&&x.country!=="España"?`<br>${esc(x.country)}`:""}`;
+  modal(`<div class="dlg">${ext?`<div class="note" style="max-width:none">Factura emitida con ${i.orig==="aeat"?"la aplicación de Hacienda (VERI*FACTU)":"otro programa de facturación"}${i.ref?", referencia "+esc(i.ref):""}. La factura válida es la que generó ese programa; aquí solo está registrada para la contabilidad.</div>`:""}
+  <div class="inv"><div class="top"><div><h3>${i.rect?"Factura rectificativa":"Factura"} ${esc(i.number)}</h3><div>Fecha de expedición: ${fd(i.date)}</div>${i.opdate&&i.opdate!==i.date?`<div>Fecha de la operación: ${fd(i.opdate)}</div>`:""}${i.due?`<div>Vencimiento: ${fd(i.due)}</div>`:""}</div>
+  <div><b>${esc(from.name)}</b><br>NIF ${esc(from.nif||"")}<br>${addr(from)}</div></div>
+  <p><b>${em?"Cliente":"Destinatario"}:</b> ${esc(to.name)} ${to.nif?"· NIF "+esc(to.nif):""}<br>${addr(to)}</p>
+  ${i.rect?`<p><b>Rectifica</b> la factura nº ${esc(i.rect.number)} de fecha ${fd(i.rect.date)}. <b>Motivo:</b> ${esc(i.rect.reason||"")}</p>`:""}
   <table><tr><th>Concepto</th><th class="n">Cant.</th><th class="n">Precio</th><th class="n">IVA</th><th class="n">Importe</th></tr>
-  ${i.lines.map(l=>`<tr><td>${esc(l.desc)}</td><td class="n">${l.qty}</td><td class="n">${eur(l.price)}</td><td class="n">${l.vat} %</td><td class="n">${eur(r2(l.qty*l.price))}</td></tr>`).join("")}
-  <tr><td colspan="4" class="n">Base imponible</td><td class="n">${eur(t.base)}</td></tr>
-  ${Object.keys(t.byRate).map(k=>`<tr><td colspan="4" class="n">IVA ${k} %</td><td class="n">${eur(t.byRate[k].vat)}</td></tr>`).join("")}
-  ${t.irpf?`<tr><td colspan="4" class="n">Retención IRPF ${i.irpf} %</td><td class="n">−${eur(t.irpf)}</td></tr>`:""}
-  <tr class="tot"><td colspan="4" class="n">Total</td><td class="n">${eur(t.total)}</td></tr></table></div>
-  <div class="row" style="justify-content:flex-end">${EMBEDDED?`<span class="small muted">La impresión a PDF funciona al abrir el archivo en tu PC.</span>`:`<button data-act="print">Imprimir / PDF</button>`}<button data-act="close">Cerrar</button></div></div>`);}
+  ${i.lines.map(l=>`<tr><td>${esc(l.desc)}</td><td class="n">${l.qty}</td><td class="n">${eur(l.price)}</td><td class="n">${l.vat} %</td><td class="n">${eur(r2(l.qty*l.price))}</td></tr>`).join("")}</table>
+  <table style="margin-top:10px"><tr><th>Tipo de IVA</th><th class="n">Base imponible</th><th class="n">Cuota</th></tr>${Object.keys(t.byRate).sort((a,b)=>b-a).map(k=>`<tr><td>${k} %</td><td class="n">${eur(t.byRate[k].base)}</td><td class="n">${eur(t.byRate[k].vat)}</td></tr>`).join("")}
+  <tr><td><b>Totales</b></td><td class="n">${eur(t.base)}</td><td class="n">${eur(t.vat)}</td></tr>${t.irpf?`<tr><td colspan="2" class="n">Retención IRPF ${i.irpf} %</td><td class="n">${eur(-t.irpf)}</td></tr>`:""}
+  <tr class="tot"><td colspan="2" class="n">Total factura</td><td class="n">${eur(t.total)}</td></tr></table>
+  ${i.exempt?`<p class="small" style="margin-top:10px">${esc(i.exempt)}</p>`:""}</div>
+  <div class="row" style="justify-content:flex-end">${em&&!ext?`<button data-act="inv-rect" data-id="${i.id}">Hacer rectificativa</button>`:""}${ext?"":EMBEDDED?`<span class="small muted">La impresión a PDF funciona al abrir el archivo en tu PC.</span>`:`<button data-act="print">Imprimir / PDF</button>`}<button data-act="close">Cerrar</button></div></div>`);}
 function payForm(id){const i=S.invoices.find(x=>x.id===id);if(!S.accounts.some(a=>a.code.slice(0,2)==="57"))return;
   modal(`<form class="dlg sm" data-form="pay"><h2>${i.kind==="emitida"?"Cobrar":"Pagar"} factura ${esc(i.number)}</h2><input type="hidden" id="p-id" value="${id}"><p>Importe: <b>${eur(invTotals(i).total)}</b></p>
   <div class="form"><label>Fecha<input id="p-date" type="date" required value="${i.paid||WD()}"></label><label>Cuenta<select id="p-bank">${bankOpts(i.bank)}</select></label></div>
@@ -868,7 +893,11 @@ document.addEventListener("click",ev=>{const b=ev.target.closest("[data-act]");i
   else if(a==="inv-view")invView(id);
   else if(a==="inv-pay")payForm(id);
   else if(a==="inv-unpay")ask("Se borrará el asiento de cobro o pago de la factura "+inv.number+".","Anular",()=>unpayInvoice(S,inv));
-  else if(a==="inv-del")ask("Se borrará la factura "+inv.number+" y sus asientos.","Borrar",()=>{dropEntries(S,"inv:"+id);dropEntries(S,"pay:"+id);S.invoices=S.invoices.filter(i=>i.id!==id);});
+  else if(a==="inv-del"){if(isOwnEmit(inv)&&!lastOfSeries(S,inv))modal(`<div class="dlg sm"><h2>No se puede borrar</h2><p>Borrar la factura ${esc(inv.number)} dejaría un hueco en la numeración, y la numeración de las facturas emitidas tiene que ser correlativa. Para anularla o corregirla, haz una factura rectificativa.</p><div class="row" style="justify-content:flex-end"><button data-act="inv-rect" data-id="${inv.id}">Hacer rectificativa</button><button data-act="close">Cerrar</button></div></div>`);
+    else ask("Se borrará la factura "+inv.number+" y sus asientos.","Borrar",()=>{dropEntries(S,"inv:"+id);dropEntries(S,"pay:"+id);S.invoices=S.invoices.filter(i=>i.id!==id);});}
+  else if(a==="inv-rect"){const o=inv,r={id:0,kind:"emitida",orig:"cuaderna",number:nextRect(S,S.year),date:WD(),due:addDays(WD(),30),contactId:o.contactId,account:o.account,irpf:o.irpf,center:o.center||"",exempt:o.exempt||"",
+      lines:o.lines.map(l=>Object.assign({},l,{qty:-l.qty})),rect:{id:o.id,number:o.number,date:o.date,reason:""}};closeModal();
+    if($("#ed"))edOpen({mode:"emitida",inv:r});else invForm("emitida",r);}
   else if(a==="line-add"){$("#f-lines").insertAdjacentHTML("beforeend",lineRow({desc:"",qty:1,price:0,vat:21}));}
   else if(a==="line-del"){b.closest("tr").remove();updTot();}
   else if(a==="con-edit")conForm(id);
@@ -988,6 +1017,7 @@ document.addEventListener("change",ev=>{const t=ev.target;
   if(t.classList.contains("chk")){const e=S.entries.find(x=>x.id===+t.dataset.e);if(e){e.lines[+t.dataset.k].ok=t.checked;save();render();}}
   if(t.id==="co-sel"){if(t.value==="+"){const c=blank(now.getFullYear());c.company.name="Nueva empresa";addBank(c,"Cuenta corriente");newCompany(c);location.hash="ajustes";}else useCompany(t.value);}
   if(t.id==="lq"){ui.lq=+t.value;render();}
+  if(t.id==="f-orig"){const n=$("#f-number"),own=t.value==="cuaderna",y=+($("#f-date").value||WD()).slice(0,4);if(!own&&/^R?\d{4}-\d{4}$/.test(n.value)&&!+$("#f-id").value){n.value="";n.placeholder="Número que le dio ese programa";}if(own&&!n.value)n.value=$("#f-rect")?nextRect(S,y):nextNumber(S,y);}
   if(t.id==="e-tpl"&&t.value){const tp=S.templates.find(x=>String(x.id)===t.value);$("#e-concept").value=tp.concept;$("#e-lines").innerHTML=tp.lines.map(entRow).join("");updEnt();}
   if(t.id==="imp"&&t.files[0]){const fr=new FileReader();fr.onload=()=>{let d=null;try{d=JSON.parse(fr.result);}catch(e){}
     const okS=x=>x&&Array.isArray(x.entries)&&Array.isArray(x.invoices)&&Array.isArray(x.accounts)&&x.company;

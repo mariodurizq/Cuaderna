@@ -18,6 +18,7 @@ El manual completo está en [`Manual-Cuaderna.pdf`](Manual-Cuaderna.pdf). Las no
 - Compras y almacén: pedidos, albaranes, facturas recibidas, artículos, stock y fabricación sencilla.
 - Tesorería: cobros y pagos, cartera por vencimientos, bancos y conciliación con extracto CSV.
 - Contabilidad: asientos automáticos y manuales con plantillas, diario, mayor, balance y pérdidas y ganancias con el modelo de pymes y comparación con el año anterior, activos fijos, presupuesto, analítica, y cierre y apertura del ejercicio.
+- Facturas emitidas con los datos que exige el reglamento de facturación, facturas rectificativas (serie R) y registro de las facturas emitidas con la aplicación de Hacienda (VERI*FACTU).
 - Fiscal: resumen orientativo de los modelos 303, 130, 111 y 115 y de los anuales 390, 190, 180 y 347.
 - Proyectos, empleados y asiento de nóminas.
 - Varias empresas en el mismo programa, cada una con sus datos.
@@ -34,6 +35,6 @@ El manual completo está en [`Manual-Cuaderna.pdf`](Manual-Cuaderna.pdf). Las no
 ## Avisos
 
 - Los cálculos de impuestos son orientativos. El programa no presenta nada ante la Agencia Tributaria.
-- No es un programa de facturación homologado (Verifactu, SII).
+- No es un programa adaptado a VERI*FACTU. Desde el 6 de octubre de 2028 (Real Decreto-ley 43/2026) no permite emitir facturas propias; las emitidas con la aplicación de Hacienda se registran para contabilizarlas.
 - No calcula nóminas legales.
 - Pensado para una persona en un ordenador (puede llevar varias empresas).
